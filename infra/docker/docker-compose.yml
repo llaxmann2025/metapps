@@ -1,0 +1,121 @@
+version: '3.9'
+
+services:
+  # ── PostgreSQL ────────────────────────────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: greenfield
+      POSTGRES_USER: greenfield
+      POSTGRES_PASSWORD: greenfield_dev_password
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U greenfield"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── Redis ─────────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --save 60 1 --loglevel warning
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ── Migration runner (runs once, then exits) ──────────────────────────────────
+  migrate:
+    build:
+      context: ../../backend
+      dockerfile: ../infra/docker/Dockerfile.backend
+    environment:
+      DATABASE_URL: postgresql://greenfield:greenfield_dev_password@db:5432/greenfield
+      DATABASE_SSL: "false"
+      NODE_ENV: development
+    depends_on:
+      db:
+        condition: service_healthy
+    command: npm run migrate
+    restart: "no"
+
+  # ── Seed runner (optional — comment out after first run) ─────────────────────
+  seed:
+    build:
+      context: ../../backend
+      dockerfile: ../infra/docker/Dockerfile.backend
+    environment:
+      DATABASE_URL: postgresql://greenfield:greenfield_dev_password@db:5432/greenfield
+      DATABASE_SSL: "false"
+      NODE_ENV: development
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    command: npm run seed
+    restart: "no"
+    profiles: ["seed"]   # only runs when: docker compose --profile seed up
+
+  # ── Backend API ───────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: ../../backend
+      dockerfile: ../infra/docker/Dockerfile.backend
+    restart: unless-stopped
+    env_file:
+      - .env.local
+    environment:
+      DATABASE_URL: postgresql://greenfield:greenfield_dev_password@db:5432/greenfield
+      REDIS_URL: redis://redis:6379
+      NODE_ENV: development
+      PORT: 4000
+      DATABASE_SSL: "false"
+      JWT_SECRET: dev-jwt-secret-change-in-production-min-32-chars
+    ports:
+      - "4000:4000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - ../../backend/src:/app/src
+      - ../../backend/db:/app/db
+    command: npm run dev
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:4000/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  # ── Frontend Dev Server ───────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ../../frontend
+      dockerfile: ../infra/docker/Dockerfile.frontend
+    restart: unless-stopped
+    environment:
+      VITE_API_URL: http://localhost:4000
+    ports:
+      - "5173:5173"
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes:
+      - ../../frontend/src:/app/src
+    command: npm run dev -- --host
+
+volumes:
+  pg_data:
+  redis_data:
