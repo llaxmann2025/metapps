@@ -316,3 +316,5 @@ terraform init && terraform plan && terraform apply
 cd infra/terraform/modules/azure
 terraform init && terraform plan && terraform apply
 ```
+#   m e t a p p s  
+ 
